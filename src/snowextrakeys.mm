@@ -17,7 +17,7 @@ namespace {
 namespace fs = std::filesystem;
 using MainFn = int (*)(int, char**, char**, char**);
 
-constexpr const char* kNextLib = "lib_MR2_SpinTires_snowcam_next.dylib";
+constexpr const char* kNextLib = "lib_MR2_SpinTires_extrakeys_next.dylib";
 constexpr const char* kDriveCamera = "_ZZN7combine16SINGLETON_OBJECTINS_12DRIVE_CAMERAEE7GetThisEvE6s_this";
 constexpr const char* kCenteredMode = "_ZN7combine29IsSpinTiresCameraCenteredModeEv";
 constexpr unsigned kMaxModes = 16;
@@ -72,7 +72,7 @@ fs::path self_dir() {
 
 fs::path data_dir() {
   const char* home = getenv("HOME");
-  return fs::path(home ? home : "/tmp") / "Library" / "Application Support" / "SnowCamReset";
+  return fs::path(home ? home : "/tmp") / "Library" / "Application Support" / "SnowExtraKeys";
 }
 
 constexpr const char* kDefaultConfig =
@@ -324,9 +324,14 @@ void install_input() {
 
 void start_mod() {
   std::error_code ec;
+  auto legacy = data_dir().parent_path() / "SnowCamReset";
+  if (!fs::exists(data_dir(), ec) && fs::is_directory(legacy, ec)) {
+    fs::rename(legacy, data_dir(), ec);
+    fs::remove(data_dir() / "snowcamreset.log", ec);
+  }
   fs::create_directories(data_dir(), ec);
-  log_file = fopen((data_dir() / "snowcamreset.log").c_str(), "w");
-  log("SnowCamReset loaded (macOS)");
+  log_file = fopen((data_dir() / "snowextrakeys.log").c_str(), "w");
+  log("SnowExtraKeys loaded (macOS)");
   load_config();
   dispatch_async(dispatch_get_main_queue(), ^{
     install_input();
@@ -336,23 +341,23 @@ void start_mod() {
 
 }  // namespace
 
-extern "C" __attribute__((visibility("default"))) int snowcamreset_main(int, char**, char**, char**) __asm__("_main");
+extern "C" __attribute__((visibility("default"))) int snowextrakeys_main(int, char**, char**, char**) __asm__("_main");
 
-extern "C" int snowcamreset_main(int argc, char** argv, char** envp, char** apple) {
+extern "C" int snowextrakeys_main(int argc, char** argv, char** envp, char** apple) {
   if (entered) {
-    fprintf(stderr, "SnowCamReset: loader loop, reinstall the game library\n");
+    fprintf(stderr, "SnowExtraKeys: loader loop, reinstall the game library\n");
     return 1;
   }
   entered = true;
   auto next = self_dir() / kNextLib;
   void* handle = dlopen(next.c_str(), RTLD_NOW | RTLD_GLOBAL);
   if (!handle) {
-    fprintf(stderr, "SnowCamReset: cannot load %s: %s\n", next.c_str(), dlerror());
+    fprintf(stderr, "SnowExtraKeys: cannot load %s: %s\n", next.c_str(), dlerror());
     return 1;
   }
   auto next_main = reinterpret_cast<MainFn>(dlsym(handle, "main"));
-  if (!next_main || next_main == &snowcamreset_main) {
-    fprintf(stderr, "SnowCamReset: main not found in %s\n", next.c_str());
+  if (!next_main || next_main == &snowextrakeys_main) {
+    fprintf(stderr, "SnowExtraKeys: main not found in %s\n", next.c_str());
     return 1;
   }
   @autoreleasepool {

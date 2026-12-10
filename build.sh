@@ -7,8 +7,8 @@ clang++ -std=c++20 -O2 -Wall -Wextra -fobjc-arc -fvisibility=hidden \
   -dynamiclib -install_name @rpath/lib_MR2_SpinTires.dylib \
   -Wl,-exported_symbol,_main -Wl,-dead_strip -Wl,-x \
   -framework Foundation -framework AppKit -framework GameController \
-  -o build/lib_MR2_SpinTires.dylib src/snowcamreset.mm
+  -o build/lib_MR2_SpinTires.dylib src/snowextrakeys.mm
 cp build/lib_MR2_SpinTires.dylib install.sh README.md dist/
-rm -f SnowCamReset-mac.zip
-(cd dist && zip -qr ../SnowCamReset-mac.zip .)
-echo "dist/ and SnowCamReset-mac.zip ready"
+rm -f SnowExtraKeys-mac.zip
+(cd dist && zip -qr ../SnowExtraKeys-mac.zip .)
+echo "dist/ and SnowExtraKeys-mac.zip ready"

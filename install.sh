@@ -12,10 +12,11 @@ done
 
 FW="$APP/Contents/Frameworks"
 LIB="$FW/lib_MR2_SpinTires.dylib"
-NEXT="$FW/lib_MR2_SpinTires_snowcam_next.dylib"
+NEXT="$FW/lib_MR2_SpinTires_extrakeys_next.dylib"
+LEGACY_NEXT="$FW/lib_MR2_SpinTires_snowcam_next.dylib"
 SRC="$(cd "$(dirname "$0")" && pwd)/lib_MR2_SpinTires.dylib"
 
-is_ours() { grep -q "SnowCamReset loaded (macOS)" "$1" 2>/dev/null; }
+is_ours() { grep -qE "(SnowExtraKeys|SnowCamReset) loaded \(macOS\)" "$1" 2>/dev/null; }
 
 if [ ! -f "$LIB" ]; then
   echo "Game library not found: $LIB"
@@ -28,14 +29,18 @@ if pgrep -xq SnowRunner; then
   exit 1
 fi
 
+if is_ours "$LIB" && [ ! -f "$NEXT" ] && [ -f "$LEGACY_NEXT" ]; then
+  mv -f "$LEGACY_NEXT" "$NEXT"
+fi
+
 if [ "$MODE" = uninstall ]; then
   if ! is_ours "$LIB"; then
-    echo "SnowCamReset is not installed."
+    echo "SnowExtraKeys is not installed."
     exit 0
   fi
   [ -f "$NEXT" ] || { echo "Backup missing: $NEXT. Verify game files in Steam."; exit 1; }
   mv -f "$NEXT" "$LIB"
-  echo "SnowCamReset removed."
+  echo "SnowExtraKeys removed."
   exit 0
 fi
 
@@ -50,5 +55,5 @@ fi
 cp -f "$SRC" "$LIB"
 xattr -d com.apple.quarantine "$LIB" 2>/dev/null || true
 codesign -f -s - "$LIB" >/dev/null 2>&1 || true
-echo "SnowCamReset installed into $FW"
+echo "SnowExtraKeys installed into $FW"
 echo "Run this again after every game update."
