@@ -26,13 +26,15 @@ with `dist/install.sh --uninstall` (or verify game files in Steam).
 
 ## Use
 
-**F10** (MacBook: **fn+F10**) recenters the view.
+**F10** (MacBook: **fn+F10**) or the gamepad's right stick click (**R3**) recenters the view.
 
 Settings and log: `~/Library/Application Support/SnowCamReset/` (`config.ini`, `snowcamreset.log`).
 
 | key | default | |
 |---|---|---|
 | `key` | `109` (F10) | recenter hotkey, macOS `kVK_*` keycode |
+| `pad_btn` | `128` (R3) | gamepad button bitmask, `0` disables: A=4096 B=8192 X=16384 Y=32768 LB=256 RB=512 Back=32 Start=16 L3=64 R3=128 Up=1 Down=2 Left=4 Right=8 |
+| `pad_modifier_btn` | `0` | button to hold with `pad_btn`, to avoid clashing with game controls (e.g. `32` = Back) |
 | `dump_key` | `-1` | logs camera fields to `snowcamreset.log` (e.g. `103` = F11) |
 | `duration_ms` | `200` | ease-out length, `0` = instant |
 | `reset_pitch` | `1` | also reset vertical look |
