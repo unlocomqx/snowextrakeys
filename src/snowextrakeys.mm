@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <GameController/GameController.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 
 #include <cmath>
 #include <cstdarg>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +30,8 @@ struct Config {
   uint32_t pad_btn = 0x0100;
   uint32_t pad_modifier_btn = 0;
   double pad_double_tap_ms = 0;
+  bool dpad_steer = true;
+  bool dpad_steer_keep_buttons = false;
   unsigned yaw_offset = 0x1fc;
   unsigned pitch_offset = 0x200;
   bool reset_pitch = true;
@@ -52,6 +56,8 @@ NSTimer* timer;
 NSTimer* pad_timer;
 bool pad_was_down;
 NSDate* pad_last_tap;
+NSTimer* steer_timer;
+std::set<std::string> steer_patched;
 bool entered;
 
 void log(const char* fmt, ...) {
@@ -86,6 +92,10 @@ constexpr const char* kDefaultConfig =
     "pad_modifier_btn = 0\n"
     "# press pad_btn twice within this many ms to recenter, 0 = single press\n"
     "pad_double_tap_ms = 0\n"
+    "# steer with D-pad left/right (remaps them onto the left stick X axis)\n"
+    "dpad_steer = 1\n"
+    "# also keep the game's own D-pad left/right actions\n"
+    "dpad_steer_keep_buttons = 0\n"
     "# recenter animation length, 0 = instant\n"
     "duration_ms = 200\n"
     "# also reset vertical look\n"
@@ -124,6 +134,8 @@ void load_config() {
     else if (k == "reset_pitch") cfg.reset_pitch = n != 0;
     else if (k == "pitch") cfg.pitch = strtof(v.c_str(), nullptr);
     else if (k == "pad_double_tap_ms") cfg.pad_double_tap_ms = std::max(0.0, strtod(v.c_str(), nullptr));
+    else if (k == "dpad_steer") cfg.dpad_steer = n != 0;
+    else if (k == "dpad_steer_keep_buttons") cfg.dpad_steer_keep_buttons = n != 0;
     else if (k == "reset_orbit") cfg.reset_orbit = n != 0;
     else if (k == "orbit_yaw_offset") cfg.orbit_yaw_offset = static_cast<unsigned>(n);
     else if (k == "orbit_pitch_offset") cfg.orbit_pitch_offset = static_cast<unsigned>(n);
@@ -133,6 +145,7 @@ void load_config() {
   }
   log("config: pad_btn=0x%x pad_modifier_btn=0x%x double_tap=%.0fms", cfg.pad_btn, cfg.pad_modifier_btn,
       cfg.pad_double_tap_ms);
+  log("config: dpad_steer=%d keep_buttons=%d", cfg.dpad_steer, cfg.dpad_steer_keep_buttons);
   log("config: reset_orbit=%d orbit_yaw=0x%x orbit_pitch=0x%x mode=0x%x stride=0x%x", cfg.reset_orbit,
       cfg.orbit_yaw_offset, cfg.orbit_pitch_offset, cfg.mode_offset, cfg.mode_stride);
   log("config: key=%d dump_key=%d yaw=0x%x pitch=0x%x reset_pitch=%d pitch=%.3f duration=%.0fms", cfg.key, cfg.dump_key,
@@ -308,6 +321,102 @@ void install_pad() {
   log("gamepad polling on, %lu connected", static_cast<unsigned long>([GCController controllers].count));
 }
 
+struct JoyGuid {
+  uint8_t data[16];
+};
+
+struct Sdl {
+  int (*num_joysticks)();
+  int (*is_game_controller)(int);
+  JoyGuid (*device_guid)(int);
+  void (*guid_string)(JoyGuid, char*, int);
+  char* (*mapping_for_guid)(JoyGuid);
+  int (*add_mapping)(const char*);
+  void (*free)(void*);
+};
+
+void* find_game_symbol(const char* name) {
+  for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+    const char* img = _dyld_get_image_name(i);
+    if (!img || !strstr(img, "lib_MR2_SpinTires")) continue;
+    void* h = dlopen(img, RTLD_LAZY | RTLD_NOLOAD);
+    if (!h) continue;
+    void* sym = dlsym(h, name);
+    dlclose(h);
+    if (sym) return sym;
+  }
+  return nullptr;
+}
+
+bool load_sdl(Sdl& sdl) {
+  auto get = [](auto& fn, const char* name) {
+    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(find_game_symbol(name));
+    return fn != nullptr;
+  };
+  return get(sdl.num_joysticks, "SDL_NumJoysticks") && get(sdl.is_game_controller, "SDL_IsGameController") &&
+         get(sdl.device_guid, "SDL_JoystickGetDeviceGUID") && get(sdl.guid_string, "SDL_JoystickGetGUIDString") &&
+         get(sdl.mapping_for_guid, "SDL_GameControllerMappingForGUID") &&
+         get(sdl.add_mapping, "SDL_GameControllerAddMapping") && get(sdl.free, "SDL_free");
+}
+
+std::string steer_mapping(const std::string& mapping) {
+  std::vector<std::string> parts;
+  std::stringstream ss(mapping);
+  for (std::string part; std::getline(ss, part, ',');) parts.push_back(part);
+  std::string left, right;
+  std::string out;
+  for (auto& part : parts) {
+    if (part.rfind("dpleft:", 0) == 0) left = part.substr(7);
+    if (part.rfind("dpright:", 0) == 0) right = part.substr(8);
+    if (part.rfind("-leftx:", 0) == 0 || part.rfind("+leftx:", 0) == 0) return {};
+  }
+  if (left.empty() || right.empty()) return {};
+  for (auto& part : parts) {
+    if (part.empty()) continue;
+    if (!cfg.dpad_steer_keep_buttons && (part.rfind("dpleft:", 0) == 0 || part.rfind("dpright:", 0) == 0)) continue;
+    out += part + ",";
+  }
+  return out + "-leftx:" + left + ",+leftx:" + right + ",";
+}
+
+void patch_steering() {
+  static Sdl sdl;
+  static bool loaded = false;
+  if (!loaded && !(loaded = load_sdl(sdl))) return;
+  for (int i = 0, n = sdl.num_joysticks(); i < n; i++) {
+    if (!sdl.is_game_controller(i)) continue;
+    JoyGuid guid = sdl.device_guid(i);
+    char id[33] = {};
+    sdl.guid_string(guid, id, sizeof id);
+    if (steer_patched.count(id)) continue;
+    steer_patched.insert(id);
+    char* raw = sdl.mapping_for_guid(guid);
+    if (!raw) {
+      log("dpad steer: no mapping for %s", id);
+      continue;
+    }
+    std::string mapping = raw;
+    sdl.free(raw);
+    auto patched = steer_mapping(mapping);
+    if (patched.empty()) {
+      log("dpad steer: skipped %s: %s", id, mapping.c_str());
+      continue;
+    }
+    int r = sdl.add_mapping(patched.c_str());
+    log("dpad steer: %s %s -> %s", r < 0 ? "failed" : "patched", id, patched.c_str());
+  }
+}
+
+void install_steer() {
+  if (!cfg.dpad_steer) return;
+  steer_timer = [NSTimer timerWithTimeInterval:1.0
+                                       repeats:YES
+                                         block:^(NSTimer*) {
+                                           patch_steering();
+                                         }];
+  [[NSRunLoop mainRunLoop] addTimer:steer_timer forMode:NSRunLoopCommonModes];
+}
+
 void install_input() {
   monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
                                                   handler:^NSEvent*(NSEvent* ev) {
@@ -336,6 +445,7 @@ void start_mod() {
   dispatch_async(dispatch_get_main_queue(), ^{
     install_input();
     install_pad();
+    install_steer();
   });
 }
 

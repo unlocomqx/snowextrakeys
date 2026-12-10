@@ -30,6 +30,7 @@ with `dist/install.sh --uninstall` (or verify game files in Steam).
 ## Use
 
 **F10** (MacBook: **fn+F10**) or the gamepad's left bumper (**LB**) recenters the view, in cockpit and third person.
+D-pad left/right steers the truck.
 
 Settings and log: `~/Library/Application Support/SnowExtraKeys/` (`config.ini`, `snowextrakeys.log`).
 
@@ -38,6 +39,8 @@ Settings and log: `~/Library/Application Support/SnowExtraKeys/` (`config.ini`, 
 | `key` | `109` (F10) | recenter hotkey, macOS `kVK_*` keycode |
 | `pad_btn` | `256` (LB) | gamepad button bitmask, `0` disables: A=4096 B=8192 X=16384 Y=32768 LB=256 RB=512 Back=32 Start=16 L3=64 R3=128 Up=1 Down=2 Left=4 Right=8 |
 | `pad_double_tap_ms` | `0` | require a double-tap within this many ms, `0` = single press |
+| `dpad_steer` | `1` | D-pad left/right steer like the left stick (SDL mapping remap, stick still works) |
+| `dpad_steer_keep_buttons` | `0` | `1` keeps the game's own D-pad left/right actions as well |
 | `pad_modifier_btn` | `0` | button to hold with `pad_btn`, to avoid clashing with game controls (e.g. `32` = Back) |
 | `dump_key` | `-1` | logs camera fields to `snowextrakeys.log` (e.g. `103` = F11) |
 | `duration_ms` | `200` | ease-out length, `0` = instant |
