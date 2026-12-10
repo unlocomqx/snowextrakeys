@@ -30,8 +30,9 @@ struct Config {
   uint32_t pad_btn = 0x0100;
   uint32_t pad_modifier_btn = 0;
   double pad_double_tap_ms = 0;
-  bool dpad_steer = true;
-  bool dpad_steer_keep_buttons = false;
+  uint32_t steer_left_btn = 0;
+  uint32_t steer_right_btn = 0;
+  bool steer_keep_buttons = false;
   unsigned yaw_offset = 0x1fc;
   unsigned pitch_offset = 0x200;
   bool reset_pitch = true;
@@ -92,10 +93,11 @@ constexpr const char* kDefaultConfig =
     "pad_modifier_btn = 0\n"
     "# press pad_btn twice within this many ms to recenter, 0 = single press\n"
     "pad_double_tap_ms = 0\n"
-    "# steer with D-pad left/right (remaps them onto the left stick X axis)\n"
-    "dpad_steer = 1\n"
-    "# also keep the game's own D-pad left/right actions\n"
-    "dpad_steer_keep_buttons = 0\n"
+    "# steer left/right with these gamepad buttons (same bitmasks as above, 0 disables), e.g. 4 and 8 for D-pad\n"
+    "steer_left_btn = 0\n"
+    "steer_right_btn = 0\n"
+    "# 1 = the steer buttons also keep their own game actions\n"
+    "steer_keep_buttons = 0\n"
     "# recenter animation length, 0 = instant\n"
     "duration_ms = 200\n"
     "# also reset vertical look\n"
@@ -111,9 +113,46 @@ constexpr const char* kDefaultConfig =
     "mode_offset = 0x148\n"
     "mode_stride = 0x58\n";
 
+std::string config_key(const std::string& line) {
+  auto eq = line.find('=');
+  if (line.empty() || line[0] == '#' || eq == std::string::npos) return {};
+  std::string k;
+  std::istringstream(line.substr(0, eq)) >> k;
+  return k;
+}
+
+void add_missing_config(const fs::path& path) {
+  std::ifstream in(path);
+  std::string existing((std::istreambuf_iterator<char>(in)), {});
+  in.close();
+  std::set<std::string> have;
+  std::string line;
+  std::istringstream lines(existing);
+  while (std::getline(lines, line)) have.insert(config_key(line));
+  std::string add, comments;
+  std::istringstream defaults(kDefaultConfig);
+  while (std::getline(defaults, line)) {
+    auto k = config_key(line);
+    if (k.empty()) {
+      comments += line + "\n";
+      continue;
+    }
+    if (!have.count(k)) {
+      add += comments + line + "\n";
+      comments.clear();
+    } else {
+      comments.clear();
+    }
+  }
+  if (add.empty()) return;
+  std::ofstream out(path, std::ios::app);
+  if (!existing.empty() && existing.back() != '\n') out << "\n";
+  out << add;
+}
+
 void load_config() {
   auto path = data_dir() / "config.ini";
-  if (!fs::exists(path)) std::ofstream(path) << kDefaultConfig;
+  add_missing_config(path);
   std::ifstream in(path);
   std::string line;
   while (std::getline(in, line)) {
@@ -134,8 +173,9 @@ void load_config() {
     else if (k == "reset_pitch") cfg.reset_pitch = n != 0;
     else if (k == "pitch") cfg.pitch = strtof(v.c_str(), nullptr);
     else if (k == "pad_double_tap_ms") cfg.pad_double_tap_ms = std::max(0.0, strtod(v.c_str(), nullptr));
-    else if (k == "dpad_steer") cfg.dpad_steer = n != 0;
-    else if (k == "dpad_steer_keep_buttons") cfg.dpad_steer_keep_buttons = n != 0;
+    else if (k == "steer_left_btn") cfg.steer_left_btn = static_cast<uint32_t>(n);
+    else if (k == "steer_right_btn") cfg.steer_right_btn = static_cast<uint32_t>(n);
+    else if (k == "steer_keep_buttons") cfg.steer_keep_buttons = n != 0;
     else if (k == "reset_orbit") cfg.reset_orbit = n != 0;
     else if (k == "orbit_yaw_offset") cfg.orbit_yaw_offset = static_cast<unsigned>(n);
     else if (k == "orbit_pitch_offset") cfg.orbit_pitch_offset = static_cast<unsigned>(n);
@@ -145,7 +185,8 @@ void load_config() {
   }
   log("config: pad_btn=0x%x pad_modifier_btn=0x%x double_tap=%.0fms", cfg.pad_btn, cfg.pad_modifier_btn,
       cfg.pad_double_tap_ms);
-  log("config: dpad_steer=%d keep_buttons=%d", cfg.dpad_steer, cfg.dpad_steer_keep_buttons);
+  log("config: steer_left=0x%x steer_right=0x%x keep_buttons=%d", cfg.steer_left_btn, cfg.steer_right_btn,
+      cfg.steer_keep_buttons);
   log("config: reset_orbit=%d orbit_yaw=0x%x orbit_pitch=0x%x mode=0x%x stride=0x%x", cfg.reset_orbit,
       cfg.orbit_yaw_offset, cfg.orbit_pitch_offset, cfg.mode_offset, cfg.mode_stride);
   log("config: key=%d dump_key=%d yaw=0x%x pitch=0x%x reset_pitch=%d pitch=%.3f duration=%.0fms", cfg.key, cfg.dump_key,
@@ -256,6 +297,8 @@ void recenter() {
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
+void log_steer_axis(uint32_t held);
+
 uint32_t pad_buttons() {
   uint32_t out = 0;
   for (GCController* c in [GCController controllers]) {
@@ -288,6 +331,7 @@ void poll_pad() {
     return;
   }
   uint32_t held = pad_buttons();
+  log_steer_axis(held);
   uint32_t combo = cfg.pad_btn | cfg.pad_modifier_btn;
   bool down = (held & combo) == combo;
   if (down && !pad_was_down) {
@@ -333,7 +377,13 @@ struct Sdl {
   char* (*mapping_for_guid)(JoyGuid);
   int (*add_mapping)(const char*);
   void (*free)(void*);
+  void* (*controller_open)(int);
+  int16_t (*controller_axis)(void*, int);
+  void (*controller_close)(void*);
 };
+
+Sdl sdl;
+bool sdl_loaded;
 
 void* find_game_symbol(const char* name) {
   for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
@@ -356,33 +406,81 @@ bool load_sdl(Sdl& sdl) {
   return get(sdl.num_joysticks, "SDL_NumJoysticks") && get(sdl.is_game_controller, "SDL_IsGameController") &&
          get(sdl.device_guid, "SDL_JoystickGetDeviceGUID") && get(sdl.guid_string, "SDL_JoystickGetGUIDString") &&
          get(sdl.mapping_for_guid, "SDL_GameControllerMappingForGUID") &&
-         get(sdl.add_mapping, "SDL_GameControllerAddMapping") && get(sdl.free, "SDL_free");
+         get(sdl.add_mapping, "SDL_GameControllerAddMapping") && get(sdl.free, "SDL_free") &&
+         get(sdl.controller_open, "SDL_GameControllerOpen") && get(sdl.controller_axis, "SDL_GameControllerGetAxis") &&
+         get(sdl.controller_close, "SDL_GameControllerClose");
+}
+
+const char* sdl_button_name(uint32_t mask) {
+  switch (mask) {
+    case 0x0001: return "dpup";
+    case 0x0002: return "dpdown";
+    case 0x0004: return "dpleft";
+    case 0x0008: return "dpright";
+    case 0x0010: return "start";
+    case 0x0020: return "back";
+    case 0x0040: return "leftstick";
+    case 0x0080: return "rightstick";
+    case 0x0100: return "leftshoulder";
+    case 0x0200: return "rightshoulder";
+    case 0x1000: return "a";
+    case 0x2000: return "b";
+    case 0x4000: return "x";
+    case 0x8000: return "y";
+    default: return nullptr;
+  }
 }
 
 std::string steer_mapping(const std::string& mapping) {
   std::vector<std::string> parts;
   std::stringstream ss(mapping);
   for (std::string part; std::getline(ss, part, ',');) parts.push_back(part);
-  std::string left, right;
-  std::string out;
+  const char* names[2] = {sdl_button_name(cfg.steer_left_btn), sdl_button_name(cfg.steer_right_btn)};
+  const char* outputs[2] = {"-leftx:", "+leftx:"};
+  std::string sources[2];
+  auto is = [](const std::string& part, const char* name) {
+    return name && part.rfind(std::string(name) + ":", 0) == 0;
+  };
   for (auto& part : parts) {
-    if (part.rfind("dpleft:", 0) == 0) left = part.substr(7);
-    if (part.rfind("dpright:", 0) == 0) right = part.substr(8);
     if (part.rfind("-leftx:", 0) == 0 || part.rfind("+leftx:", 0) == 0) return {};
+    for (int i = 0; i < 2; i++)
+      if (is(part, names[i])) sources[i] = part.substr(strlen(names[i]) + 1);
   }
-  if (left.empty() || right.empty()) return {};
-  for (auto& part : parts) {
+  if (sources[0].empty() && sources[1].empty()) return {};
+  std::string out, steer;
+  for (int i = 0; i < 2; i++)
+    if (!sources[i].empty()) steer += outputs[i] + sources[i] + ",";
+  for (size_t idx = 0; idx < parts.size(); idx++) {
+    auto& part = parts[idx];
+    if (idx == 2) out += steer;
     if (part.empty()) continue;
-    if (!cfg.dpad_steer_keep_buttons && (part.rfind("dpleft:", 0) == 0 || part.rfind("dpright:", 0) == 0)) continue;
+    if (!cfg.steer_keep_buttons && ((is(part, names[0]) && !sources[0].empty()) || (is(part, names[1]) && !sources[1].empty())))
+      continue;
     out += part + ",";
   }
-  return out + "-leftx:" + left + ",+leftx:" + right + ",";
+  if (parts.size() <= 2) out += steer;
+  return out;
+}
+
+void log_steer_axis(uint32_t held) {
+  static uint32_t last;
+  static int samples;
+  uint32_t steer = held & (cfg.steer_left_btn | cfg.steer_right_btn);
+  if (steer != last) samples = 3;
+  last = steer;
+  if (!sdl_loaded || samples <= 0) return;
+  samples--;
+  for (int i = 0, n = sdl.num_joysticks(); i < n; i++) {
+    if (!sdl.is_game_controller(i)) continue;
+    void* c = sdl.controller_open(i);
+    if (!c) continue;
+    log("steer debug: buttons=0x%x pad%d leftx=%d", steer, i, sdl.controller_axis(c, 0));
+    sdl.controller_close(c);
+  }
 }
 
 void patch_steering() {
-  static Sdl sdl;
-  static bool loaded = false;
-  if (!loaded && !(loaded = load_sdl(sdl))) return;
+  if (!sdl_loaded && !(sdl_loaded = load_sdl(sdl))) return;
   for (int i = 0, n = sdl.num_joysticks(); i < n; i++) {
     if (!sdl.is_game_controller(i)) continue;
     JoyGuid guid = sdl.device_guid(i);
@@ -408,7 +506,7 @@ void patch_steering() {
 }
 
 void install_steer() {
-  if (!cfg.dpad_steer) return;
+  if (!sdl_button_name(cfg.steer_left_btn) && !sdl_button_name(cfg.steer_right_btn)) return;
   steer_timer = [NSTimer timerWithTimeInterval:1.0
                                        repeats:YES
                                          block:^(NSTimer*) {
