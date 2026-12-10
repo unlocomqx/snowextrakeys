@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -18,17 +19,30 @@ using MainFn = int (*)(int, char**, char**, char**);
 
 constexpr const char* kNextLib = "lib_MR2_SpinTires_snowcam_next.dylib";
 constexpr const char* kDriveCamera = "_ZZN7combine16SINGLETON_OBJECTINS_12DRIVE_CAMERAEE7GetThisEvE6s_this";
+constexpr const char* kCenteredMode = "_ZN7combine29IsSpinTiresCameraCenteredModeEv";
+constexpr unsigned kMaxModes = 16;
 
 struct Config {
   int key = 109;
   int dump_key = -1;
-  uint32_t pad_btn = 0x0080;
+  uint32_t pad_btn = 0x0100;
   uint32_t pad_modifier_btn = 0;
+  double pad_double_tap_ms = 0;
   unsigned yaw_offset = 0x1fc;
   unsigned pitch_offset = 0x200;
   bool reset_pitch = true;
   float pitch = 0.0f;
   double duration_ms = 200;
+  bool reset_orbit = true;
+  unsigned orbit_yaw_offset = 0x1e8;
+  unsigned orbit_pitch_offset = 0x1ec;
+  unsigned mode_offset = 0x148;
+  unsigned mode_stride = 0x58;
+};
+
+struct Anim {
+  unsigned off;
+  float from, to;
 };
 
 Config cfg;
@@ -37,6 +51,7 @@ id monitor;
 NSTimer* timer;
 NSTimer* pad_timer;
 bool pad_was_down;
+NSDate* pad_last_tap;
 bool entered;
 
 void log(const char* fmt, ...) {
@@ -67,8 +82,10 @@ constexpr const char* kDefaultConfig =
     "# gamepad button bitmasks, 0 disables. A=4096 B=8192 X=16384 Y=32768 LB=256 RB=512\n"
     "# Options/Back=32 Menu/Start=16 L3=64 R3=128 Up=1 Down=2 Left=4 Right=8\n"
     "# pad_modifier_btn must be held with pad_btn when set\n"
-    "pad_btn = 128\n"
+    "pad_btn = 256\n"
     "pad_modifier_btn = 0\n"
+    "# press pad_btn twice within this many ms to recenter, 0 = single press\n"
+    "pad_double_tap_ms = 0\n"
     "# recenter animation length, 0 = instant\n"
     "duration_ms = 200\n"
     "# also reset vertical look\n"
@@ -76,7 +93,13 @@ constexpr const char* kDefaultConfig =
     "pitch = 0\n"
     "# DRIVE_CAMERA field offsets (game build specific)\n"
     "yaw_offset = 0x1fc\n"
-    "pitch_offset = 0x200\n";
+    "pitch_offset = 0x200\n"
+    "# third person orbit camera: reset to the mode's default angle\n"
+    "reset_orbit = 1\n"
+    "orbit_yaw_offset = 0x1e8\n"
+    "orbit_pitch_offset = 0x1ec\n"
+    "mode_offset = 0x148\n"
+    "mode_stride = 0x58\n";
 
 void load_config() {
   auto path = data_dir() / "config.ini";
@@ -100,9 +123,18 @@ void load_config() {
     else if (k == "pitch_offset") cfg.pitch_offset = static_cast<unsigned>(n);
     else if (k == "reset_pitch") cfg.reset_pitch = n != 0;
     else if (k == "pitch") cfg.pitch = strtof(v.c_str(), nullptr);
+    else if (k == "pad_double_tap_ms") cfg.pad_double_tap_ms = std::max(0.0, strtod(v.c_str(), nullptr));
+    else if (k == "reset_orbit") cfg.reset_orbit = n != 0;
+    else if (k == "orbit_yaw_offset") cfg.orbit_yaw_offset = static_cast<unsigned>(n);
+    else if (k == "orbit_pitch_offset") cfg.orbit_pitch_offset = static_cast<unsigned>(n);
+    else if (k == "mode_offset") cfg.mode_offset = static_cast<unsigned>(n);
+    else if (k == "mode_stride") cfg.mode_stride = static_cast<unsigned>(n);
     else if (k == "duration_ms") cfg.duration_ms = std::max(0.0, strtod(v.c_str(), nullptr));
   }
-  log("config: pad_btn=0x%x pad_modifier_btn=0x%x", cfg.pad_btn, cfg.pad_modifier_btn);
+  log("config: pad_btn=0x%x pad_modifier_btn=0x%x double_tap=%.0fms", cfg.pad_btn, cfg.pad_modifier_btn,
+      cfg.pad_double_tap_ms);
+  log("config: reset_orbit=%d orbit_yaw=0x%x orbit_pitch=0x%x mode=0x%x stride=0x%x", cfg.reset_orbit,
+      cfg.orbit_yaw_offset, cfg.orbit_pitch_offset, cfg.mode_offset, cfg.mode_stride);
   log("config: key=%d dump_key=%d yaw=0x%x pitch=0x%x reset_pitch=%d pitch=%.3f duration=%.0fms", cfg.key, cfg.dump_key,
       cfg.yaw_offset, cfg.pitch_offset, cfg.reset_pitch, cfg.pitch, cfg.duration_ms);
 }
@@ -119,17 +151,51 @@ char* drive_camera() {
 
 float& field(char* cam, unsigned off) { return *reinterpret_cast<float*>(cam + off); }
 
+bool centered_mode() {
+  static auto fn = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, kCenteredMode));
+  return fn && fn();
+}
+
+const char* mode_block(char* cam) {
+  unsigned mode = *reinterpret_cast<unsigned*>(cam + cfg.mode_offset);
+  if (mode >= kMaxModes) return nullptr;
+  return cam + mode * cfg.mode_stride;
+}
+
+bool orbit_default(char* cam, float& yaw, float& pitch) {
+  const char* block = mode_block(cam);
+  if (!block) return false;
+  auto at = [&](unsigned off) { return *reinterpret_cast<const float*>(block + off); };
+  if (centered_mode()) {
+    yaw = 0;
+    pitch = at(0x58);
+  } else {
+    yaw = at(0x40);
+    pitch = at(0x44);
+  }
+  return std::isfinite(yaw) && std::isfinite(pitch);
+}
+
 void dump() {
   char* cam = drive_camera();
   if (!cam) {
     log("dump: no drive camera");
     return;
   }
-  log("dump: DRIVE_CAMERA %p", cam);
+  log("dump: DRIVE_CAMERA %p mode %u centered %d", cam, *reinterpret_cast<unsigned*>(cam + cfg.mode_offset),
+      centered_mode());
   for (unsigned off = 0x1e0; off < 0x240; off += 0x10) {
     float* f = reinterpret_cast<float*>(cam + off);
     log("  +0x%03x  % .4f  % .4f  % .4f  % .4f", off, f[0], f[1], f[2], f[3]);
   }
+  if (const char* block = mode_block(cam)) {
+    auto f = reinterpret_cast<const float*>(block + 0x40);
+    log("  mode block +0x40: % .4f % .4f % .4f % .4f  +0x58: % .4f", f[0], f[1], f[2], f[3], f[6]);
+  }
+}
+
+float wrap_toward(float from, float to) {
+  return to + std::remainder(from - to, 2.0f * static_cast<float>(M_PI));
 }
 
 void recenter() {
@@ -138,21 +204,25 @@ void recenter() {
     log("recenter: no drive camera");
     return;
   }
-  float yaw0 = field(cam, cfg.yaw_offset);
-  float pitch0 = field(cam, cfg.pitch_offset);
-  if (!std::isfinite(yaw0) || !std::isfinite(pitch0)) {
-    log("recenter: bad values yaw=%f pitch=%f", yaw0, pitch0);
-    return;
+  std::vector<Anim> anims;
+  auto add = [&](unsigned off, float to, bool angle) {
+    float from = field(cam, off);
+    if (!std::isfinite(from)) return;
+    anims.push_back({off, angle ? wrap_toward(from, to) : from, to});
+  };
+  add(cfg.yaw_offset, 0, true);
+  if (cfg.reset_pitch) add(cfg.pitch_offset, cfg.pitch, false);
+  float oyaw, opitch;
+  if (cfg.reset_orbit && orbit_default(cam, oyaw, opitch)) {
+    add(cfg.orbit_yaw_offset, oyaw, true);
+    add(cfg.orbit_pitch_offset, opitch, false);
   }
-  yaw0 = std::remainder(yaw0, 2.0f * static_cast<float>(M_PI));
-  float pitch1 = cfg.reset_pitch ? cfg.pitch : pitch0;
-  log("recenter: yaw %.3f pitch %.3f -> %.3f", yaw0, pitch0, pitch1);
+  for (auto& a : anims) log("recenter: +0x%x %.3f -> %.3f", a.off, a.from, a.to);
 
   [timer invalidate];
   timer = nil;
   if (cfg.duration_ms <= 0) {
-    field(cam, cfg.yaw_offset) = 0;
-    field(cam, cfg.pitch_offset) = pitch1;
+    for (auto& a : anims) field(cam, a.off) = a.to;
     return;
   }
 
@@ -161,15 +231,13 @@ void recenter() {
   timer = [NSTimer timerWithTimeInterval:1.0 / 240
                                  repeats:YES
                                    block:^(NSTimer* t) {
-                                     char* c = drive_camera();
-                                     if (c != cam) {
+                                     if (drive_camera() != cam) {
                                        [t invalidate];
                                        return;
                                      }
                                      double p = std::min(1.0, -[start timeIntervalSinceNow] / duration);
                                      float e = static_cast<float>(1 - std::pow(1 - p, 3));
-                                     field(cam, cfg.yaw_offset) = yaw0 * (1 - e);
-                                     field(cam, cfg.pitch_offset) = pitch0 + (pitch1 - pitch0) * e;
+                                     for (auto& a : anims) field(cam, a.off) = a.from + (a.to - a.from) * e;
                                      if (p >= 1) [t invalidate];
                                    }];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
@@ -209,7 +277,16 @@ void poll_pad() {
   uint32_t held = pad_buttons();
   uint32_t combo = cfg.pad_btn | cfg.pad_modifier_btn;
   bool down = (held & combo) == combo;
-  if (down && !pad_was_down) recenter();
+  if (down && !pad_was_down) {
+    if (cfg.pad_double_tap_ms <= 0) {
+      recenter();
+    } else if (pad_last_tap && -[pad_last_tap timeIntervalSinceNow] * 1000 <= cfg.pad_double_tap_ms) {
+      pad_last_tap = nil;
+      recenter();
+    } else {
+      pad_last_tap = [NSDate date];
+    }
+  }
   pad_was_down = down;
 }
 
