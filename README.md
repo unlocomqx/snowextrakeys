@@ -1,40 +1,45 @@
 # snowcamreset
 
-macOS helper that recenters the SnowRunner camera (look straight ahead) on a hotkey.
+Recenters the SnowRunner camera (look straight ahead) on a hotkey. macOS (Steam, native game, Apple Silicon and
+Intel).
 
-SnowRunner mods are XML/assets only, so this runs outside the game. It records mouse-look
-movement while the game (CrossOver / Whisky / GPTK) is focused, and on hotkey sends the
-opposite movement to bring the view back to center.
+## How it works
 
-## Build
+- `lib_MR2_SpinTires.dylib` is a small stand-in for the game library. It loads the library it replaced
+  (`lib_MR2_SpinTires_snowcam_next.dylib`), then starts the game as usual. That can be the real game library
+  or another mod's loader such as [SnowMap](../snowmap).
+- The driving camera is found through the game's exported `SINGLETON_OBJECT<DRIVE_CAMERA>::s_this`.
+- Mouse/stick look is stored as yaw and pitch offsets in that object (`+0x1fc`, `+0x200`), which the game
+  applies to the camera's rest direction each frame (`DRIVE_CAMERA::UpdateEyeAndLookAt` ->
+  `SPHERIC::Advance`). The hotkey eases both back to 0.
+
+## Install
 
 ```sh
-swift build -c release
-.build/release/snowcamreset -v
+./build.sh
+dist/install.sh            # or: dist/install.sh /path/to/SnowRunner.app
 ```
 
-Grant **Accessibility** (and, if asked, **Input Monitoring**) to your terminal or the binary in
-System Settings > Privacy & Security.
+Quit SnowRunner first. **Steam updates undo the install: run it again after every game update.** Works with
+SnowMap installed in either order (SnowMap's installer installs behind snowcamreset when it finds it). Remove
+with `dist/install.sh --uninstall` (or verify game files in Steam).
 
 ## Use
 
-- `` ` `` — recenter view
-- `Shift` + `` ` `` — mark current view as center (do this when the game resets the camera itself,
-  e.g. after switching trucks)
+**F10** (MacBook: **fn+F10**) recenters the view.
 
-## Options
+Settings and log: `~/Library/Application Support/SnowCamReset/` (`config.ini`, `snowcamreset.log`).
 
-| flag | default | |
+| key | default | |
 |---|---|---|
-| `--key <keycode>` | `50` (`` ` ``) | hotkey virtual keycode |
-| `--app <a,b>` | `wine,crossover,whisky,snowrunner,gptk` | frontmost app filter |
-| `--any-app` | | track in every app |
-| `--y-limit <n>` | none | clamp vertical offset to the game's pitch limit |
-| `--step <n>` | `25` | delta per synthetic event |
-| `--step-delay-ms <ms>` | `2` | delay between synthetic events |
-| `-v` | | log focus / offsets |
+| `key` | `109` (F10) | recenter hotkey, macOS `kVK_*` keycode |
+| `dump_key` | `-1` | logs camera fields to `snowcamreset.log` (e.g. `103` = F11) |
+| `duration_ms` | `200` | ease-out length, `0` = instant |
+| `reset_pitch` | `1` | also reset vertical look |
+| `pitch` | `0` | pitch to return to |
+| `yaw_offset` / `pitch_offset` | `0x1fc` / `0x200` | `DRIVE_CAMERA` field offsets |
 
-## Limits
+## After a game update
 
-- Pitch/yaw clamps in game make the tracked offset drift. Use `--y-limit` and `Shift`+hotkey to recalibrate.
-- Mouse look only, no gamepad.
+If recentering stops working, the field offsets may have moved. Set `dump_key`, look around in game, press it,
+and check which values in `snowcamreset.log` follow the camera.
