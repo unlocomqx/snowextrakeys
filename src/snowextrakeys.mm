@@ -38,7 +38,7 @@ struct Config {
   bool reset_pitch = true;
   float pitch = 0.0f;
   double duration_ms = 200;
-  bool reset_orbit = true;
+  bool reset_orbit = false;
   unsigned orbit_yaw_offset = 0x1e8;
   unsigned orbit_pitch_offset = 0x1ec;
   unsigned mode_offset = 0x148;
@@ -107,7 +107,7 @@ constexpr const char* kDefaultConfig =
     "yaw_offset = 0x1fc\n"
     "pitch_offset = 0x200\n"
     "# third person orbit camera: reset to the mode's default angle\n"
-    "reset_orbit = 1\n"
+    "reset_orbit = 0\n"
     "orbit_yaw_offset = 0x1e8\n"
     "orbit_pitch_offset = 0x1ec\n"
     "mode_offset = 0x148\n"

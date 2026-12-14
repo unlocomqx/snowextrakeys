@@ -12,7 +12,7 @@ Intel).
 - Cockpit look is stored as yaw and pitch offsets in that object (`+0x1fc`, `+0x200`), which the game
   applies to the camera's rest direction each frame (`DRIVE_CAMERA::UpdateEyeAndLookAt` ->
   `SPHERIC::Advance`). The hotkey eases both back to 0.
-- The third person orbit camera keeps its own yaw and height (`+0x1e8`, `+0x1ec`). They are eased back to the
+- The third person orbit camera keeps its own yaw and height (`+0x1e8`, `+0x1ec`). With `reset_orbit = 1` they are eased back to the
   current camera mode's default view (the mode's settings block at `+0x148 * 0x58`, fields `+0x40`/`+0x44`, or
   yaw 0 and `+0x58` in the SpinTires centered camera mode), the same preset the game itself returns to.
 
@@ -29,7 +29,7 @@ with `dist/install.sh --uninstall` (or verify game files in Steam).
 
 ## Use
 
-**F10** (MacBook: **fn+F10**) or the gamepad's left bumper (**LB**) recenters the view, in cockpit and third person.
+**F10** (MacBook: **fn+F10**) or the gamepad's left bumper (**LB**) recenters the cockpit view (third person too with `reset_orbit = 1`).
 Optional: steer with gamepad buttons (`steer_left_btn`/`steer_right_btn`, off by default; D-pad = 4/8).
 
 Settings and log: `~/Library/Application Support/SnowExtraKeys/` (`config.ini`, `snowextrakeys.log`).
@@ -48,7 +48,7 @@ Settings and log: `~/Library/Application Support/SnowExtraKeys/` (`config.ini`, 
 | `reset_pitch` | `1` | also reset vertical look |
 | `pitch` | `0` | pitch to return to |
 | `yaw_offset` / `pitch_offset` | `0x1fc` / `0x200` | `DRIVE_CAMERA` field offsets |
-| `reset_orbit` | `1` | also reset the third person orbit camera |
+| `reset_orbit` | `0` | also reset the third person orbit camera |
 | `orbit_yaw_offset` / `orbit_pitch_offset` | `0x1e8` / `0x1ec` | orbit camera field offsets |
 | `mode_offset` / `mode_stride` | `0x148` / `0x58` | camera mode index and settings block size |
 
